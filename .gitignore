@@ -1,0 +1,22 @@
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# asterisk backups produced by deploy.sh
+*.bak-*
+
+# sounds / media
+*.sln
+*.slin
+*.wav
+*.mp3
+*.ts
+*.aac
+
+# editor / os
+.vscode/
+.idea/
+*.swp
+.DS_Store

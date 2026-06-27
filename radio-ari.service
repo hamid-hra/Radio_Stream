@@ -1,0 +1,19 @@
+[Unit]
+Description=Radio ARI Daemon (Asterisk live radio IVR)
+After=asterisk.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# توجه: User/Group حذف شد چون کاربر asterisk روی این سیستم وجود نداشت
+# (خطای status=217/USER). این‌طوری با همان کاربر اجراکننده‌ی systemd (root) بالا می‌آید.
+# اگر کاربر asterisk دارید و می‌خواهید با آن اجرا شود، این دو خط را برگردانید:
+#   User=asterisk
+#   Group=asterisk
+ExecStart=/usr/bin/python3 /opt/radio/radio_ari.py
+Restart=always
+RestartSec=3
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target
