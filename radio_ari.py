@@ -90,10 +90,67 @@ MUSIC_STATIONS = [
     ("mazhabi",    MUSIC_BASE.format("Mazhabi")),
 ]
 
+# ---- شماره‌گیری با فرکانس FM ----
+# در منوی اصلی «*» را بزنید، بعد فرکانس را وارد کنید: 1040 یا 104 یا 88 و بعد «#».
+# فرکانس‌ها از فرستنده‌های تهران و اطراف (برج میلاد، لتیان، کرج، قم، جام‌جم)
+# گرفته شده‌اند؛ منبع: worldradiomap.com/ir/tehran
+# نکته: رادیو خانواده (89.5)، مقاومت (95.5)، البرز (94.9) و قم (94.5) استریم
+# اینترنتی در liveedge ایران‌صدا ندارند و عمداً در جدول نیستند.
+IRANSEDA_LIVE = "http://s3.cdn1.iranseda.ir:1935/liveedge/{}/playlist.m3u8"
+
+FM_TEHRAN = [
+    # (نام ایستگاه در ایران‌صدا، فرکانس‌ها بر حسب مگاهرتز)
+    ("radio-javan",    [87.8, 88.0, 88.5, 88.9]),
+    ("radio-iran",     [90.0, 90.5, 90.9]),
+    ("radio-english",  [91.3, 91.5]),                      # «Iran Radio» — تأیید نشده
+    ("radio-varzesh",  [91.8, 92.0, 92.5, 92.9]),
+    ("radio-avaa",     [93.5]),
+    ("radio-tehran",   [94.0, 95.0]),
+    ("radio-maaref",   [95.8, 96.0, 96.5, 96.9]),
+    ("radio-arabic",   [97.5, 99.1]),
+    ("radio-eghtesad", [98.0, 98.9]),
+    ("radio-tartil",   [99.5]),
+    ("radio-quran",    [99.8, 100.0, 100.5, 100.9]),
+    ("radio-talavat",  [101.5]),
+    ("radio-salamat",  [102.0, 102.5, 102.9]),
+    ("radio-goftego",  [103.5]),
+    ("radio-payam",    [103.8, 104.0, 104.5, 104.7, 104.9]),
+    ("radio-saba",     [105.5]),
+    ("radio-farhang",  [105.8, 106.0, 106.5, 106.7, 106.9]),
+    ("radio-namayesh", [107.5]),
+]
+
+# کلید = فرکانس × ۱۰ (مثلاً 104.0 -> 1040)
+FM_INDEX = {int(round(f * 10)): name for name, freqs in FM_TEHRAN for f in freqs}
+
+FM_BAND        = (875, 1080)   # باند FM: ۸۷.۵ تا ۱۰۸.۰ مگاهرتز (بر حسب کلید)
+FREQ_TIMEOUT   = 2.5           # مهلت بین ارقام فرکانس (ثانیه)
+FREQ_TOLERANCE = 2             # تا ۰.۲ مگاهرتز خطا را به نزدیک‌ترین ایستگاه گرد کن
+
+
+def fm_lookup(digits):
+    """«1040» یا «104» یا «88» -> (name, url, need_headers) و در صورت نبود None."""
+    if not digits.isdigit() or not (2 <= len(digits) <= 4):
+        return None
+    n = int(digits)
+    for key in (n, n * 10):          # «880» همان ۸۸.۰ است، ولی «104» یعنی ۱۰۴.۰
+        if not (FM_BAND[0] <= key <= FM_BAND[1]):
+            continue
+        if key not in FM_INDEX:
+            near = min(FM_INDEX, key=lambda k: abs(k - key))
+            if abs(near - key) > FREQ_TOLERANCE:
+                continue
+            key = near
+        name = FM_INDEX[key]
+        return name, IRANSEDA_LIVE.format(name), True
+    return None
+
+
 # نام فایل‌های پرامپت (در /var/lib/asterisk/sounds/ ، فرمت .sln/8kHz)
 PROMPT_MAIN   = "radio/welcome"
 PROMPT_MUSIC1 = "radiomusic/welcome"
 PROMPT_MUSIC2 = "radiomusic/welcome2"
+PROMPT_FREQ   = None        # اگر پرامپت «فرکانس را وارد کنید» ساختید اینجا بگذارید
 
 # ---- ثابت‌های AudioSocket / صوت ----
 FRAME_BYTES   = 320          # 20ms * 8000Hz * 2byte
@@ -101,9 +158,20 @@ FRAME_SEC     = 0.020
 SILENCE       = b"\x00" * FRAME_BYTES
 BYTES_PER_SEC = 16000        # 8000Hz * 2byte (mono s16le)
 
-PREBUFFER_BYTES = int(BYTES_PER_SEC * 1.2)   # ~۱.۲ ثانیه پیش‌بافر اولیه (کاهش تأخیر شروع)
-RESUME_BYTES    = BYTES_PER_SEC // 2         # ~۰.۵ ثانیه برای resume بعد از underrun گذرا
-MAX_BUFFER      = BYTES_PER_SEC * 8          # سقف ~۸ ثانیه برای بافر broadcast
+# سگمنت‌های HLS این منابع ۶ ثانیه (radiomusic) تا ۱۰ ثانیه (ایران‌صدا) هستند و
+# ffmpeg هر سگمنت را یک‌جا و با سرعت دانلود بیرون می‌دهد، نه قطره‌قطره. پس عمق
+# بافر حتماً باید از یک سگمنت بیشتر باشد؛ وگرنه بین دو سگمنت بافر خالی می‌شود و
+# صدا تیکه‌تیکه می‌شود. تأخیر نسبت به پخش زنده برای رادیو اهمیتی ندارد.
+PREBUFFER_SEC  = 8.0      # قبل از شروع پخش این‌قدر صدا جمع کن
+RESUME_SEC     = 6.0      # بعد از underrun/respawn دوباره این‌قدر جمع کن
+MAX_DEPTH_SEC  = 45.0     # سقف عقب‌ماندگی از لبهٔ بافر (شیر اطمینان برست)
+MAX_BUFFER_SEC = 90.0     # سقف بافر broadcast مشترک (~۱.۴ مگابایت به ازای هر ایستگاه)
+HLS_START_INDEX = "-3"    # از ۳ سگمنت عقب‌تر شروع کن تا بافر بلافاصله پر شود
+
+PREBUFFER_BYTES = int(BYTES_PER_SEC * PREBUFFER_SEC)
+RESUME_BYTES    = int(BYTES_PER_SEC * RESUME_SEC)
+MAX_DEPTH_BYTES = int(BYTES_PER_SEC * MAX_DEPTH_SEC)
+MAX_BUFFER      = int(BYTES_PER_SEC * MAX_BUFFER_SEC)
 
 TEN_TIMEOUT   = 2.0         # پنجرهٔ جمع‌آوری ترکیب «۱ سپس ۰» = رادیو موزیک
 SOURCE_LINGER = 15.0        # نگه‌داشتن ffmpeg بعد از رفتن آخرین شنونده
@@ -178,7 +246,7 @@ class StationSource:
                     "-headers", f"Referer: {self.headers['Referer']}\r\n"]
         cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
         if ".m3u8" in self.url:
-            cmd += ["-live_start_index", "-1"]     # فقط تازه‌ترین سگمنت HLS
+            cmd += ["-live_start_index", HLS_START_INDEX]
         cmd += [
             "-fflags", "nobuffer",
             "-i", self.url,
@@ -284,11 +352,11 @@ class StationSource:
             sub = Subscriber(self)
             have = len(self.buf)
             if have >= PREBUFFER_BYTES:
-                # منبع گرم است: تقریباً بلافاصله با یک بالشتک کوچک شروع کن
-                sub.read_pos = self.total - min(have, RESUME_BYTES)
+                # منبع گرم است: بلافاصله شروع کن، با همان عمق بافر کامل
+                sub.read_pos = self.total - PREBUFFER_BYTES
                 sub.ready = True
             else:
-                sub.read_pos = self.total   # منتظر پیش‌بافر تازه بمان
+                sub.read_pos = self.total - have   # هرچه هست را بردار، منتظر بقیه بمان
                 sub.ready = False
             sub.prebuf_target = PREBUFFER_BYTES
             self.subs.add(sub)
@@ -330,6 +398,10 @@ class Subscriber:
                 self.ready = False
                 self.prebuf_target = RESUME_BYTES
             avail = src.total - self.read_pos
+            if avail > MAX_DEPTH_BYTES:
+                # منبع برست غیرعادی داده (مثلاً دانلود انبوه سگمنت‌های عقب‌افتاده)
+                self.read_pos = src.total - PREBUFFER_BYTES
+                avail = PREBUFFER_BYTES
             if not self.ready:
                 if avail >= self.prebuf_target:
                     self.ready = True
@@ -356,7 +428,7 @@ class Session:
     def __init__(self, app, chan_id):
         self.app = app
         self.chan = chan_id
-        self.state = "MAIN"          # MAIN / MUSIC1 / MUSIC2 / PLAYING
+        self.state = "MAIN"          # MAIN / FREQ / MUSIC1 / MUSIC2 / PLAYING
         self.return_state = "MAIN"   # وقتی در حال پخش، با 0 به اینجا برمی‌گردیم
         self.sub = None              # Subscriber به StationSource مشترک
         self.bridge = None
@@ -366,6 +438,7 @@ class Session:
         self.as_running = False
         self.playback = None
         self.pending = None          # برای جمع‌آوری "10"
+        self.freq_buf = ""           # ارقام فرکانس در حال ورود
         self.timer = None
         self.lock = threading.Lock()
         self._down = threading.Event()
@@ -393,6 +466,17 @@ class Session:
         self.state = "MAIN"
         self.play(PROMPT_MAIN)
 
+    def goto_freq(self):
+        """حالت ورود فرکانس: ارقام را جمع می‌کند تا «#» یا مهلت FREQ_TIMEOUT."""
+        self.stop_radio()
+        self._cancel_timer()
+        self.pending = None
+        self.freq_buf = ""
+        self.state = "FREQ"
+        if PROMPT_FREQ:
+            self.play(PROMPT_FREQ)
+        self._arm_freq_timer()
+
     def goto_music1(self):
         self.stop_radio()
         self.state = "MUSIC1"
@@ -415,6 +499,8 @@ class Session:
             return
         if self.state == "MAIN":
             self._main_dtmf(digit)
+        elif self.state == "FREQ":
+            self._freq_dtmf(digit)
         elif self.state == "MUSIC1":
             self._music_dtmf(digit, 1)
         elif self.state == "MUSIC2":
@@ -442,11 +528,61 @@ class Session:
             self.timer = threading.Timer(TEN_TIMEOUT, self._clear_pending)
             self.timer.daemon = True
             self.timer.start()
+        elif digit == "*":
+            self.goto_freq()                   # ورود فرکانس FM
         elif digit == "0":
             self.hangup()                      # مثل dialplan: 0 در منوی اصلی = قطع تماس
 
     def _clear_pending(self):
         self.pending = None
+
+    # ---------- ورود فرکانس ----------
+    def _cancel_timer(self):
+        t, self.timer = self.timer, None
+        if t is not None:
+            t.cancel()
+
+    def _arm_freq_timer(self):
+        self._cancel_timer()
+        self.timer = threading.Timer(FREQ_TIMEOUT, self._freq_commit)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def _freq_dtmf(self, digit):
+        if digit == "*":                       # انصراف
+            self._cancel_timer()
+            self.freq_buf = ""
+            self.goto_main()
+            return
+        if digit == "#":
+            self._freq_commit()
+            return
+        if digit not in "0123456789":
+            return
+        self.freq_buf += digit
+        if len(self.freq_buf) >= 4:            # بیش از این لازم نیست
+            self._freq_commit()
+        else:
+            self._arm_freq_timer()
+
+    def _freq_commit(self):
+        """هم از تایمر صدا زده می‌شود هم از نخ DTMF؛ فقط یکی‌شان باید برنده شود."""
+        with self.lock:
+            if self.state != "FREQ":
+                return
+            digits, self.freq_buf = self.freq_buf, ""
+            self.state = "MAIN"
+        self._cancel_timer()
+        st = fm_lookup(digits) if digits else None
+        if st is None:
+            if digits:
+                log("freq: no station for", digits)
+            self.goto_main()
+            return
+        name, url, need_headers = st
+        log("freq:", digits, "->", name)
+        self.return_state = "MAIN"
+        self.start_radio(name, url, need_headers)
 
     def _music_dtmf(self, digit, page):
         if digit == "0":
