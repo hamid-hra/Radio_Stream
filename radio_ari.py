@@ -648,13 +648,18 @@ class AudioSocketServer(threading.Thread):
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         srv.bind((AS_HOST, AS_PORT))
         srv.listen(16)
+        srv.settimeout(1.0)                # تا حلقه بتواند _shutdown را ببیند
         log(f"AudioSocket listening on {AS_HOST}:{AS_PORT}")
         while not _shutdown.is_set():
-            conn, _ = srv.accept()
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
+            threading.Thread(target=self._handle_conn, args=(conn,), daemon=True).start()
+        srv.close()
 
-    def _handle(self, conn):
+    def _handle_conn(self, conn):
         conn.settimeout(AS_RECV_TIMEOUT)
         try:
             hdr = recv_exact(conn, 3)
