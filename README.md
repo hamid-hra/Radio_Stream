@@ -70,20 +70,35 @@ systemctl enable --now radio-ari
 journalctl -u radio-ari -f
 ```
 
-## فایل‌های پرامپت (مهم)
-فایل‌های صوتی منو باید signed-linear 8kHz باشند و در مسیر sounds قرار گیرند.
-Asterisk پسوند خام slin را به‌صورت `.sln` می‌شناسد (نه `.slin`). پس:
-```bash
-mkdir -p /var/lib/asterisk/sounds/radio /var/lib/asterisk/sounds/radiomusic
-# نمونه ساخت از یک فایل دلخواه:
-ffmpeg -i welcome.mp3   -ar 8000 -ac 1 -f s16le /var/lib/asterisk/sounds/radio/welcome.sln
-ffmpeg -i music1.mp3    -ar 8000 -ac 1 -f s16le /var/lib/asterisk/sounds/radiomusic/welcome.sln
-ffmpeg -i music2.mp3    -ar 8000 -ac 1 -f s16le /var/lib/asterisk/sounds/radiomusic/welcome2.sln
-chown -R asterisk:asterisk /var/lib/asterisk/sounds/radio /var/lib/asterisk/sounds/radiomusic
-```
-در کد به‌صورت `sound:radio/welcome` ارجاع داده شده (بدون پسوند).
-اگر فایل‌های فعلی شما `.slin` هستند، یا rename به `.sln` کنید یا در
-`format_pcm` پسوند را تطبیق دهید.
+## فایل‌های پرامپت
+پرامپت‌های منو **داخل ریپو** هستند (`prompts/*.wav`) و `deploy.sh` خودش آن‌ها را
+به `slin` 8kHz تبدیل و نصب می‌کند:
+
+| فایل ریپو | نصب می‌شود در | نقش |
+|-----------|--------------|-----|
+| `prompts/welcome1-first.wav`  | `.../sounds/radio/welcome.sln`       | منوی اصلی |
+| `prompts/welcome2-musics.wav` | `.../sounds/radiomusic/welcome.sln`  | منوی رادیو موزیک (صفحه ۱) |
+| `prompts/welcome2-musics.wav` | `.../sounds/radiomusic/welcome2.sln` | صفحهٔ ۲ موزیک (کلید `*`) — تا ساخت پرامپت اختصاصی همان صفحهٔ ۱ |
+
+برای عوض‌کردن صداها کافی است فایل‌های `prompts/*.wav` را جایگزین و دوباره
+`deploy.sh` را اجرا کنید. در کد به‌صورت `sound:radio/welcome` (بدون پسوند) ارجاع شده.
+
+## ترانک ورودی (PJSIP)
+ترانک provider در فایل **مستقل** `pjsip_radio.conf` تعریف شده و با یک
+`#include pjsip_radio.conf` به `pjsip.conf` وصل می‌شود — **هیچ بخش موجودی
+(transport/global/endpointهای سرویس‌های دیگر) تغییر نمی‌کند.** همهٔ آبجکت‌ها
+پیشوند `radiotrunk-` دارند و تماس‌های ورودی این ترانک فقط وارد context
+جدا و مستقلِ `[from-trunk-1637]` (در `extensions_radio.conf`) ⇒ `Stasis(radio_app)`
+می‌شوند.
+
+- رمز SIP در فایل، placeholder (`__SIP_SECRET__`) است.
+  `deploy.sh` را چنین اجرا کنید تا جایگزین شود:
+  ```bash
+  sudo SIP_SECRET='Salam#123.' bash deploy.sh
+  ```
+- قبل از دیپلوی، خط `transport = transport-udp` را با نام transport واقعی سرور
+  تطبیق دهید: `asterisk -rx "pjsip show transports"`.
+- بررسی رجیستر: `asterisk -rx "pjsip show registrations"` (باید `Registered`).
 
 ## ساختار منو (همان طرح شما)
 ```
@@ -112,4 +127,19 @@ ffmpeg -user_agent "Mozilla/5.0" -headers $'Referer: http://radio.iranseda.ir/\r
 
 ## CPU بی‌تماس
 دیمن فقط یک WebSocket باز و یک سوکت TCP در حال listen نگه می‌دارد.
-ffmpeg تنها هنگام انتخاب ایستگاه spawn و هنگام بازگشت/قطع kill می‌شود.
+ffmpeg تنها هنگام انتخاب ایستگاه spawn می‌شود.
+
+## معماری صوت (نسخهٔ بهینه‌شده)
+- **یک ffmpeg مشترک به‌ازای هر URL ایستگاه.** چند تماس‌گیرنده روی یک ایستگاه، همگی
+  از یک بافر broadcast مشترک می‌خوانند (هر تماس یک مکان‌نمای خواندن مستقل دارد).
+  ۵ نفر روی یک ایستگاه = **۱** پروسهٔ ffmpeg، نه ۵ تا.
+- **linger:** با رفتن آخرین شنونده، ffmpeg تا ۱۵ ثانیه زنده می‌ماند تا پرش سریع
+  بین ایستگاه‌ها هزینهٔ راه‌اندازی مجدد نداشته باشد؛ بعد از آن kill و reap می‌شود
+  (بدون زامبی).
+- **ناظر ffmpeg:** اگر ffmpeg به‌خاطر قطعی شبکه/CDN بمیرد، یک نخ ناظر آن را
+  تشخیص می‌دهد و با backoff (۱s/۲s/۵s) دوباره spawn می‌کند؛ خطاهای ffmpeg در
+  journald لاگ می‌شوند.
+- **تأخیر شروع:** پیش‌بافر ~۱.۲s (به‌جای ۳s)؛ بعد از یک underrun گذرا فقط ~۰.۵s
+  دوباره بافر می‌شود، نه کل پیش‌بافر.
+- **خاموشی تمیز:** روی `SIGTERM` همهٔ تماس‌ها و پروسه‌های ffmpeg مرتب بسته می‌شوند.
+- **سقف تماس هم‌زمان:** `MAX_SESSIONS` (پیش‌فرض ۱۰) در `radio_ari.py`.

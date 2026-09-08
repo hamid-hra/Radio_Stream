@@ -12,17 +12,25 @@ radio_ari.py  —  Asterisk 20.9 ARI radio IVR daemon
   - Asterisk به سرور TCP AudioSocket این برنامه وصل می‌شود؛ ما فریم‌های
     PCM (slin 8kHz mono, 20ms = 320 بایت) را روی همان سوکت می‌نویسیم و
     Asterisk آن را به تماس‌گیرنده می‌رساند.
-  - دیکد HLS کاملاً به عهده ffmpeg است (هم iranseda دو مرحله‌ای و هم
-    radiomusic یک مرحله‌ای را خودش follow می‌کند).
+  - دیکد HLS کاملاً به عهده ffmpeg است.
+
+معماری صوت (نسخهٔ بهینه):
+  - به‌ازای هر «URL ایستگاه» فقط **یک** پروسهٔ ffmpeg اجرا می‌شود (StationSource).
+    چند تماس‌گیرنده روی یک ایستگاه، همگی از یک بافر broadcast مشترک می‌خوانند
+    (هر تماس یک Subscriber با مکان‌نمای خواندن مستقل).
+  - با رفتن آخرین شنونده، ffmpeg بعد از SOURCE_LINGER ثانیه kill می‌شود تا
+    پرش سریع بین ایستگاه‌ها هزینهٔ راه‌اندازی مجدد نداشته باشد.
+  - یک نخ ناظر مرگ ffmpeg را تشخیص می‌دهد و با backoff دوباره spawn می‌کند.
 
 نیازمندی‌ها:  python3, requests, websocket-client, ffmpeg
-هیچ پروسه‌ای قبل از تماس اجرا نمی‌شود؛ ffmpeg فقط هنگام انتخاب یک ایستگاه
-spawn می‌شود و موقع بازگشت به منو/قطع تماس kill می‌شود.
+هیچ پروسه‌ای قبل از تماس اجرا نمی‌شود.
 """
 
 import json
+import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -39,6 +47,8 @@ APP_NAME   = "radio_app"
 
 AS_HOST    = "127.0.0.1"                  # آدرسی که Asterisk به آن AudioSocket وصل می‌شود
 AS_PORT    = 9092
+
+MAX_SESSIONS = 10                         # سقف تماس هم‌زمان (هدف بار ~۵)
 
 # هدرهای لازم برای CDN ایران‌صدا
 IRANSEDA_HEADERS = {
@@ -86,12 +96,19 @@ PROMPT_MUSIC1 = "radiomusic/welcome"
 PROMPT_MUSIC2 = "radiomusic/welcome2"
 
 # ---- ثابت‌های AudioSocket / صوت ----
-FRAME_BYTES = 320            # 20ms * 8000Hz * 2byte
-FRAME_SEC   = 0.020
-SILENCE     = b"\x00" * FRAME_BYTES
-BYTES_PER_SEC   = 16000               # 8000Hz * 2byte (mono s16le)
-PREBUFFER_BYTES = BYTES_PER_SEC * 3   # ~۳ ثانیه پیش‌بافر قبل از شروع پخش
-MAX_BUFFER      = BYTES_PER_SEC * 8   # سقف ~۸ ثانیه (burst اولیه HLS دور ریخته نشود)
+FRAME_BYTES   = 320          # 20ms * 8000Hz * 2byte
+FRAME_SEC     = 0.020
+SILENCE       = b"\x00" * FRAME_BYTES
+BYTES_PER_SEC = 16000        # 8000Hz * 2byte (mono s16le)
+
+PREBUFFER_BYTES = int(BYTES_PER_SEC * 1.2)   # ~۱.۲ ثانیه پیش‌بافر اولیه (کاهش تأخیر شروع)
+RESUME_BYTES    = BYTES_PER_SEC // 2         # ~۰.۵ ثانیه برای resume بعد از underrun گذرا
+MAX_BUFFER      = BYTES_PER_SEC * 8          # سقف ~۸ ثانیه برای بافر broadcast
+
+TEN_TIMEOUT   = 2.0         # پنجرهٔ جمع‌آوری ترکیب «۱ سپس ۰» = رادیو موزیک
+SOURCE_LINGER = 15.0        # نگه‌داشتن ffmpeg بعد از رفتن آخرین شنونده
+FF_BACKOFF    = (1, 2, 5)   # backoff ری‌اسپاون ffmpeg (ثانیه)
+AS_RECV_TIMEOUT = 30        # timeout سوکت AudioSocket
 
 K_HANGUP = 0x00
 K_ID     = 0x01
@@ -99,16 +116,21 @@ K_DTMF   = 0x03
 K_AUDIO  = 0x10
 K_ERROR  = 0xff
 
+_shutdown = threading.Event()
+
 
 def log(*a):
     print(time.strftime("[%H:%M:%S]"), *a, flush=True)
 
 
 def recv_exact(sock, n):
+    """n بایت دقیق بخوان. None یعنی EOF/خطا. socket.timeout را بالا می‌دهد."""
     buf = bytearray()
     while len(buf) < n:
         try:
             chunk = sock.recv(n - len(buf))
+        except socket.timeout:
+            raise
         except OSError:
             return None
         if not chunk:
@@ -122,74 +144,211 @@ def as_send_audio(sock, pcm):
     sock.sendall(bytes([K_AUDIO, (n >> 8) & 0xFF, n & 0xFF]) + pcm)
 
 
-# ===================== Streamer (ffmpeg -> ring buffer) =====================
-class Streamer:
-    def __init__(self, name, url, headers):
+# ===================== StationSource (ffmpeg مشترک -> بافر broadcast) =====================
+class StationSource:
+    """
+    یک پروسهٔ ffmpeg برای یک URL؛ خروجی PCM در یک بافر حلقوی مشترک نگه‌داری
+    می‌شود و چند Subscriber هم‌زمان از آن می‌خوانند.
+    """
+
+    def __init__(self, app, name, url, headers):
+        self.app = app
         self.name = name
         self.url = url
         self.headers = headers
         self.buf = bytearray()
+        self.total = 0                      # مجموع بایت‌هایی که تا کنون تولید شده (offset مطلق انتهای بافر)
         self.lock = threading.Lock()
+        self.subs = set()                   # مجموعهٔ Subscriberها
         self.running = True
         self.proc = None
-        self.ready = False          # حالت بافرینگ؛ تا پر شدن پیش‌بافر پخش شروع نمی‌شود
+        self.spawns = 0
+        self.linger_timer = None
 
+    # ---------- چرخهٔ حیات ffmpeg ----------
     def start(self):
+        self._spawn()                       # ممکن است استثنا بدهد (ffmpeg نصب نیست و...)
+        t = threading.Thread(target=self._supervisor, daemon=True)
+        t.start()
+
+    def _spawn(self):
         cmd = ["ffmpeg", "-nostdin", "-loglevel", "error"]
         if self.headers:
             cmd += ["-user_agent", self.headers["User-Agent"],
                     "-headers", f"Referer: {self.headers['Referer']}\r\n"]
+        cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
+        if ".m3u8" in self.url:
+            cmd += ["-live_start_index", "-1"]     # فقط تازه‌ترین سگمنت HLS
         cmd += [
-            "-reconnect", "1",
-            "-reconnect_streamed", "1",
-            "-reconnect_delay_max", "5",
+            "-fflags", "nobuffer",
             "-i", self.url,
             "-vn",
             "-f", "s16le", "-ar", "8000", "-ac", "1", "-acodec", "pcm_s16le",
             "pipe:1",
         ]
-        log("ffmpeg start:", self.name)
+        self.spawns += 1
+        log(f"ffmpeg start: {self.name} (spawn #{self.spawns})")
         self.proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            bufsize=0,
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
         )
-        threading.Thread(target=self._reader, daemon=True).start()
+        p = self.proc
+        threading.Thread(target=self._reader, args=(p,), daemon=True).start()
+        threading.Thread(target=self._stderr_pump, args=(p,), daemon=True).start()
 
-    def _reader(self):
-        while self.running:
-            data = self.proc.stdout.read(4096)
+    def _reader(self, proc):
+        stdout = proc.stdout
+        while self.running and proc is self.proc:
+            try:
+                data = stdout.read(4096)
+            except Exception:
+                break
             if not data:
                 break
             with self.lock:
                 self.buf.extend(data)
-                if len(self.buf) > MAX_BUFFER:        # جلوگیری از انباشت تاخیر
-                    del self.buf[:len(self.buf) - MAX_BUFFER]
+                self.total += len(data)
+                extra = len(self.buf) - MAX_BUFFER
+                if extra > 0:
+                    del self.buf[:extra]
 
-    def read_frame(self):
-        with self.lock:
-            n = len(self.buf)
-            if not self.ready:
-                # هنوز در حال پیش‌بافر: تا پر شدن، سکوت بفرست (clock 20ms حفظ شود)
-                if n >= PREBUFFER_BYTES:
-                    self.ready = True
-                else:
-                    return SILENCE
-            if n >= FRAME_BYTES:
-                frame = bytes(self.buf[:FRAME_BYTES])
-                del self.buf[:FRAME_BYTES]
-                return frame
-            # underrun وسط پخش -> برگشت به حالت بافرینگ (به‌جای glitch تک‌فریمی)
-            self.ready = False
-            return SILENCE
+    def _stderr_pump(self, proc):
+        try:
+            for raw in iter(proc.stderr.readline, b""):
+                line = raw.decode("utf-8", "replace").rstrip()
+                if line:
+                    log(f"[ffmpeg {self.name}]", line)
+        except Exception:
+            pass
+
+    def _supervisor(self):
+        backoff = 0
+        while self.running:
+            time.sleep(1.0)
+            if not self.running:
+                break
+            p = self.proc
+            if p is None:
+                continue
+            if p.poll() is None:
+                backoff = 0
+                continue
+            # ffmpeg مرده — reap و ری‌اسپاون با backoff
+            try:
+                p.wait(timeout=1)
+            except Exception:
+                pass
+            if not self.running:
+                break
+            delay = FF_BACKOFF[min(backoff, len(FF_BACKOFF) - 1)]
+            backoff += 1
+            log(f"ffmpeg '{self.name}' died (rc={p.returncode}); respawn in {delay}s")
+            time.sleep(delay)
+            if not self.running:
+                break
+            with self.lock:
+                self.buf.clear()            # شنونده‌ها دوباره پیش‌بافر تازه بگیرند
+            try:
+                self._spawn()
+            except Exception as e:
+                log(f"respawn '{self.name}' failed:", e)
 
     def stop(self):
         self.running = False
-        if self.proc:
+        if self.linger_timer is not None:
             try:
-                self.proc.kill()
+                self.linger_timer.cancel()
             except Exception:
                 pass
-            self.proc = None
+            self.linger_timer = None
+        p = self.proc
+        self.proc = None
+        if p:
+            try:
+                p.kill()
+            except Exception:
+                pass
+            try:
+                p.wait(timeout=2)           # جلوگیری از زامبی‌شدن
+            except Exception:
+                pass
+
+    # ---------- مدیریت Subscriber ----------
+    def subscribe(self):
+        with self.lock:
+            if self.linger_timer is not None:
+                try:
+                    self.linger_timer.cancel()
+                except Exception:
+                    pass
+                self.linger_timer = None
+            sub = Subscriber(self)
+            have = len(self.buf)
+            if have >= PREBUFFER_BYTES:
+                # منبع گرم است: تقریباً بلافاصله با یک بالشتک کوچک شروع کن
+                sub.read_pos = self.total - min(have, RESUME_BYTES)
+                sub.ready = True
+            else:
+                sub.read_pos = self.total   # منتظر پیش‌بافر تازه بمان
+                sub.ready = False
+            sub.prebuf_target = PREBUFFER_BYTES
+            self.subs.add(sub)
+            return sub
+
+    def unsubscribe(self, sub):
+        with self.lock:
+            self.subs.discard(sub)
+            if not self.subs and self.running and self.linger_timer is None:
+                self.linger_timer = threading.Timer(SOURCE_LINGER, self._expire)
+                self.linger_timer.daemon = True
+                self.linger_timer.start()
+
+    def _expire(self):
+        with self.lock:
+            self.linger_timer = None
+            if self.subs or not self.running:
+                return
+        self.app.drop_source(self)
+
+
+class Subscriber:
+    """مکان‌نمای خواندن یک تماس روی بافر مشترک StationSource."""
+
+    def __init__(self, src):
+        self.src = src
+        self.read_pos = 0
+        self.ready = False
+        self.prebuf_target = PREBUFFER_BYTES
+        self.closed = False
+
+    def read_frame(self):
+        src = self.src
+        with src.lock:
+            buf_start = src.total - len(src.buf)
+            if self.read_pos < buf_start:
+                # عقب افتادیم (کندی نخ یا clear بعد از respawn) -> پرش به نزدیک انتها
+                self.read_pos = max(buf_start, src.total - RESUME_BYTES)
+                self.ready = False
+                self.prebuf_target = RESUME_BYTES
+            avail = src.total - self.read_pos
+            if not self.ready:
+                if avail >= self.prebuf_target:
+                    self.ready = True
+                else:
+                    return SILENCE
+            if avail >= FRAME_BYTES:
+                off = self.read_pos - buf_start
+                frame = bytes(src.buf[off:off + FRAME_BYTES])
+                self.read_pos += FRAME_BYTES
+                return frame
+            # underrun وسط پخش
+            self.ready = False
+            self.prebuf_target = RESUME_BYTES
+            return SILENCE
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            self.src.unsubscribe(self)
 
 
 # ===================== Session (یک تماس) =====================
@@ -199,15 +358,17 @@ class Session:
         self.chan = chan_id
         self.state = "MAIN"          # MAIN / MUSIC1 / MUSIC2 / PLAYING
         self.return_state = "MAIN"   # وقتی در حال پخش، با 0 به اینجا برمی‌گردیم
-        self.streamer = None
+        self.sub = None              # Subscriber به StationSource مشترک
         self.bridge = None
         self.em = None               # external media channel id
+        self.pending_uid = None      # uuid ثبت‌شده در app.pending
         self.as_conn = None
         self.as_running = False
         self.playback = None
         self.pending = None          # برای جمع‌آوری "10"
         self.timer = None
         self.lock = threading.Lock()
+        self._down = threading.Event()
 
     # ---------- منو / پرامپت ----------
     def play(self, sound):
@@ -220,12 +381,12 @@ class Session:
             log("play err:", e)
 
     def stop_playback(self):
-        if self.playback:
+        pb, self.playback = self.playback, None
+        if pb:
             try:
-                self.app.ari.delete(f"/playbacks/{self.playback}")
+                self.app.ari.delete(f"/playbacks/{pb}")
             except Exception:
                 pass
-            self.playback = None
 
     def goto_main(self):
         self.stop_radio()
@@ -265,6 +426,7 @@ class Session:
             self.pending = None
             if self.timer:
                 self.timer.cancel()
+                self.timer = None
             if digit == "0":
                 self.goto_music1()
                 return
@@ -274,8 +436,11 @@ class Session:
             self.return_state = "MAIN"
             self.start_radio(name, url, hdr)
         elif digit == "1":
+            if self.timer:
+                self.timer.cancel()
             self.pending = "1"                 # شاید "10" باشد، منتظر بمان
-            self.timer = threading.Timer(2.0, self._clear_pending)
+            self.timer = threading.Timer(TEN_TIMEOUT, self._clear_pending)
+            self.timer.daemon = True
             self.timer.start()
         elif digit == "0":
             self.hangup()                      # مثل dialplan: 0 در منوی اصلی = قطع تماس
@@ -288,7 +453,10 @@ class Session:
             self.goto_main()
             return
         if digit == "*":
-            self.goto_music2() if page == 1 else self.goto_music1()
+            if page == 1:
+                self.goto_music2()
+            else:
+                self.goto_music1()
             return
         if digit in "123456789":
             idx = (int(digit) - 1) + (0 if page == 1 else 9)
@@ -315,49 +483,77 @@ class Session:
 
     # ---------- پخش زنده ----------
     def start_radio(self, name, url, need_headers):
-        self.stop_radio()
+        self.stop_radio()                     # teardown هر پخش قبلی (قفل داخل خودش)
+        with self.lock:
+            self._down.clear()
+            self.as_running = True
         self.stop_playback()
         log("start radio:", name, "->", self.chan)
 
         hdrs = IRANSEDA_HEADERS if need_headers else None
-        self.streamer = Streamer(name, url, hdrs)
-        self.streamer.start()
-        self.as_running = True
-
-        # bridge + caller
-        self.bridge = self.app.ari.post("/bridges", params={"type": "mixing"})["id"]
-        self.app.ari.post(f"/bridges/{self.bridge}/addChannel",
-                          params={"channel": self.chan})
-
-        # external media (audiosocket) — قبل از ساخت کانال، uuid را register می‌کنیم
         uid = str(uuid.uuid4())
-        self.app.register_pending(uid, self)
-        em = self.app.ari.post("/channels/externalMedia", params={
-            "app": APP_NAME,
-            "external_host": f"{AS_HOST}:{AS_PORT}",
-            "format": "slin",
-            "encapsulation": "audiosocket",
-            "transport": "tcp",
-            "connection_type": "client",
-            "data": uid,
-        })
-        self.em = em["id"]
-        self.app.ari.post(f"/bridges/{self.bridge}/addChannel",
-                          params={"channel": self.em})
-        self.state = "PLAYING"
+        try:
+            sub = self.app.get_source(name, url, hdrs)
+            with self.lock:
+                self.sub = sub
+
+            bridge = self.app.ari.post("/bridges", params={"type": "mixing"})["id"]
+            with self.lock:
+                self.bridge = bridge
+            self.app.ari.post(f"/bridges/{bridge}/addChannel",
+                              params={"channel": self.chan})
+
+            # external media (audiosocket) — قبل از ساخت کانال، uuid را register می‌کنیم
+            with self.lock:
+                self.pending_uid = uid
+            self.app.register_pending(uid, self)
+            em = self.app.ari.post("/channels/externalMedia", params={
+                "app": APP_NAME,
+                "external_host": f"{AS_HOST}:{AS_PORT}",
+                "format": "slin",
+                "encapsulation": "audiosocket",
+                "transport": "tcp",
+                "connection_type": "client",
+                "data": uid,
+            })["id"]
+            with self.lock:
+                self.em = em
+            self.app.ari.post(f"/bridges/{bridge}/addChannel",
+                              params={"channel": em})
+            self.state = "PLAYING"
+        except Exception as e:
+            log("start_radio failed:", e)
+            self.stop_radio()
+            self._restore_menu()
 
     def attach_audiosocket(self, conn):
         """از سرور AudioSocket صدا زده می‌شود وقتی Asterisk وصل شد."""
-        self.as_conn = conn
+        with self.lock:
+            if self._down.is_set() or not self.as_running or self.sub is None:
+                ok = False
+            else:
+                conn.settimeout(AS_RECV_TIMEOUT)
+                self.as_conn = conn
+                ok = True
+        if not ok:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return
         threading.Thread(target=self._sender, daemon=True).start()
         self._drain(conn)          # تا بسته شدن سوکت بلاک می‌شود
 
     def _sender(self):
         next_t = time.monotonic()
-        while self.as_running and self.streamer and self.as_conn:
-            frame = self.streamer.read_frame()
+        while self.as_running and not self._down.is_set():
+            sub = self.sub
+            conn = self.as_conn
+            if sub is None or conn is None:
+                break
+            frame = sub.read_frame()
             try:
-                as_send_audio(self.as_conn, frame)
+                as_send_audio(conn, frame)
             except OSError:
                 break
             next_t += FRAME_SEC
@@ -369,42 +565,56 @@ class Session:
 
     def _drain(self, conn):
         # فریم‌های ورودی (صدای تماس‌گیرنده) را می‌خوانیم و دور می‌ریزیم
-        while self.as_running:
-            hdr = recv_exact(conn, 3)
+        while self.as_running and not self._down.is_set():
+            try:
+                hdr = recv_exact(conn, 3)
+            except socket.timeout:
+                continue                        # تماس‌گیرنده ساکت است؛ منتظر بمان
             if not hdr:
                 break
             length = (hdr[1] << 8) | hdr[2]
-            if length and recv_exact(conn, length) is None:
-                break
+            if length:
+                try:
+                    body = recv_exact(conn, length)
+                except socket.timeout:
+                    continue
+                if body is None:
+                    break
             if hdr[0] == K_HANGUP:
                 break
 
     def stop_radio(self):
-        self.as_running = False
-        if self.timer:
-            self.timer.cancel()
-            self.timer = None
-        if self.streamer:
-            self.streamer.stop()
-            self.streamer = None
-        if self.as_conn:
+        with self.lock:
+            self._down.set()
+            self.as_running = False
+            if self.timer is not None:
+                self.timer.cancel()
+                self.timer = None
+            pend, self.pending_uid = self.pending_uid, None
+            sub, self.sub = self.sub, None
+            conn, self.as_conn = self.as_conn, None
+            em, self.em = self.em, None
+            bridge, self.bridge = self.bridge, None
+        # I/O شبکه بیرون از قفل
+        if pend:
+            self.app.claim_pending(pend)
+        if sub:
+            sub.close()
+        if conn:
             try:
-                self.as_conn.close()
+                conn.close()
             except Exception:
                 pass
-            self.as_conn = None
-        if self.em:
+        if em:
             try:
-                self.app.ari.delete(f"/channels/{self.em}")
+                self.app.ari.delete(f"/channels/{em}")
             except Exception:
                 pass
-            self.em = None
-        if self.bridge:
+        if bridge:
             try:
-                self.app.ari.delete(f"/bridges/{self.bridge}")
+                self.app.ari.delete(f"/bridges/{bridge}")
             except Exception:
                 pass
-            self.bridge = None
 
     def destroy(self):
         self.stop_playback()
@@ -439,18 +649,26 @@ class AudioSocketServer(threading.Thread):
         srv.bind((AS_HOST, AS_PORT))
         srv.listen(16)
         log(f"AudioSocket listening on {AS_HOST}:{AS_PORT}")
-        while True:
+        while not _shutdown.is_set():
             conn, _ = srv.accept()
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             threading.Thread(target=self._handle, args=(conn,), daemon=True).start()
 
     def _handle(self, conn):
-        hdr = recv_exact(conn, 3)
+        conn.settimeout(AS_RECV_TIMEOUT)
+        try:
+            hdr = recv_exact(conn, 3)
+        except socket.timeout:
+            conn.close()
+            return
         if not hdr or hdr[0] != K_ID:
             conn.close()
             return
         length = (hdr[1] << 8) | hdr[2]
-        payload = recv_exact(conn, length)
+        try:
+            payload = recv_exact(conn, length)
+        except socket.timeout:
+            payload = None
         if not payload:
             conn.close()
             return
@@ -479,7 +697,10 @@ class RadioApp:
         self.sessions = {}      # caller chan_id -> Session
         self.pending = {}       # uuid -> Session
         self.plock = threading.Lock()
+        self.sources = {}       # url -> StationSource (اشتراکی بین تماس‌ها)
+        self.slock = threading.Lock()
 
+    # ---- pending (uuid <-> session) ----
     def register_pending(self, uid, session):
         with self.plock:
             self.pending[uid] = session
@@ -487,6 +708,28 @@ class RadioApp:
     def claim_pending(self, uid):
         with self.plock:
             return self.pending.pop(uid, None)
+
+    # ---- station sources (ffmpeg مشترک) ----
+    def get_source(self, name, url, headers):
+        with self.slock:
+            src = self.sources.get(url)
+            if src is None:
+                src = StationSource(self, name, url, headers)
+                src.start()                    # ممکن است استثنا بدهد -> ثبت نمی‌شود
+                self.sources[url] = src
+            return src.subscribe()
+
+    def drop_source(self, src):
+        with self.slock:
+            with src.lock:
+                if src.subs or not src.running:
+                    return
+            if self.sources.get(src.url) is src:
+                del self.sources[src.url]
+            else:
+                return
+        src.stop()
+        log("station source stopped:", src.name)
 
     def on_event(self, e):
         t = e.get("type")
@@ -496,17 +739,28 @@ class RadioApp:
             if ch.get("name", "").startswith(("AudioSocket/", "UnicastRTP/")):
                 return
             cid = ch["id"]
+            if len(self.sessions) >= MAX_SESSIONS:
+                log("session limit reached, rejecting", cid)
+                try:
+                    self.ari.delete(f"/channels/{cid}")
+                except Exception:
+                    pass
+                return
             s = Session(self, cid)
             self.sessions[cid] = s
-            try:
-                self.ari.post(f"/channels/{cid}/answer")
-            except Exception:
-                pass
+            # نکته: پاسخ‌گویی به تماس در dialplan (Answer پیش از Stasis) انجام می‌شود.
             s.start()
         elif t == "ChannelDtmfReceived":
             s = self.sessions.get(e["channel"]["id"])
             if s:
                 s.on_dtmf(e["digit"])
+        elif t == "PlaybackFinished":
+            pb = e.get("playback", {})
+            uri = pb.get("target_uri", "")
+            if uri.startswith("channel:"):
+                s = self.sessions.get(uri.split(":", 1)[1])
+                if s and s.playback == pb.get("id"):
+                    s.playback = None
         elif t in ("StasisEnd", "ChannelDestroyed"):
             s = self.sessions.pop(e["channel"]["id"], None)
             if s:
@@ -516,15 +770,28 @@ class RadioApp:
 def main():
     app = RadioApp()
     AudioSocketServer(app).start()
+
+    def _sig(signum, _frame):
+        log("signal", signum, "-> shutting down")
+        _shutdown.set()
+
+    signal.signal(signal.SIGTERM, _sig)
+    signal.signal(signal.SIGINT, _sig)
+
     ws_url = (f"{ARI_WS}?api_key={ARI_USER}:{ARI_PASS}"
               f"&app={APP_NAME}&subscribeAll=true")
-    while True:
+    while not _shutdown.is_set():
+        ws = None
         try:
             log("connecting ARI websocket...")
-            ws = websocket.create_connection(ws_url)
+            ws = websocket.create_connection(ws_url, timeout=10)
+            ws.settimeout(1.0)
             log("ARI connected.")
-            while True:
-                msg = ws.recv()
+            while not _shutdown.is_set():
+                try:
+                    msg = ws.recv()
+                except websocket.WebSocketTimeoutException:
+                    continue
                 if not msg:
                     break
                 try:
@@ -532,8 +799,30 @@ def main():
                 except Exception as ex:
                     log("event err:", ex)
         except Exception as ex:
+            if _shutdown.is_set():
+                break
             log("ws err:", ex)
             time.sleep(3)
+        finally:
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+
+    log(f"tearing down {len(app.sessions)} session(s)...")
+    for s in list(app.sessions.values()):
+        try:
+            s.destroy()
+        except Exception:
+            pass
+    for src in list(app.sources.values()):
+        try:
+            src.stop()
+        except Exception:
+            pass
+    log("bye")
+    sys.exit(0)
 
 
 if __name__ == "__main__":

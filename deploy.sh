@@ -67,14 +67,52 @@ else
   warn "include از قبل موجود بود؛ دست نخورد"
 fi
 
-# ---------- 4) پوشه‌های پرامپت ----------
-log "ساخت پوشه‌های sounds..."
-mkdir -p "$SOUNDS/radio" "$SOUNDS/radiomusic"
-for p in radio/welcome radiomusic/welcome radiomusic/welcome2; do
-  if [ ! -f "$SOUNDS/$p.sln" ] && [ ! -f "$SOUNDS/$p.slin" ]; then
-    warn "پرامپت موجود نیست: $SOUNDS/$p.sln  (باید خودتان فایل را اضافه کنید)"
+# ---------- 3b) ترانک PJSIP رادیو (فایل مستقل + include امن) ----------
+# هیچ بخش موجودِ pjsip.conf تغییر نمی‌کند؛ فقط یک #include اضافه می‌شود.
+log "نصب pjsip_radio.conf و افزودن include..."
+backup "$AST_DIR/pjsip_radio.conf"
+install -m 0640 -g "$AST_GROUP" "$SCRIPT_DIR/pjsip_radio.conf" "$AST_DIR/pjsip_radio.conf"
+
+# رمز SIP: از متغیر محیطی SIP_SECRET (اگر ست شده باشد) جایگزین placeholder می‌شود
+if [ -n "${SIP_SECRET:-}" ]; then
+  sed -i "s|__SIP_SECRET__|${SIP_SECRET}|" "$AST_DIR/pjsip_radio.conf"
+  log "رمز SIP از \$SIP_SECRET اعمال شد"
+elif grep -q "__SIP_SECRET__" "$AST_DIR/pjsip_radio.conf"; then
+  warn "رمز SIP ست نشد. یا 'sudo SIP_SECRET=... bash deploy.sh' را دوباره اجرا کنید"
+  warn "یا __SIP_SECRET__ را دستی در $AST_DIR/pjsip_radio.conf جایگزین کنید."
+fi
+
+if [ -f "$AST_DIR/pjsip.conf" ]; then
+  if ! grep -q "pjsip_radio.conf" "$AST_DIR/pjsip.conf"; then
+    backup "$AST_DIR/pjsip.conf"
+    printf '\n#include pjsip_radio.conf\n' >> "$AST_DIR/pjsip.conf"
+    log "خط '#include pjsip_radio.conf' به انتهای pjsip.conf اضافه شد"
+  else
+    warn "include از قبل موجود بود؛ دست نخورد"
   fi
-done
+else
+  warn "$AST_DIR/pjsip.conf پیدا نشد — خط '#include pjsip_radio.conf' را دستی اضافه کنید"
+fi
+
+# ---------- 4) پرامپت‌های منو (تبدیل خودکار wav -> sln 8kHz mono) ----------
+log "نصب/تبدیل پرامپت‌های منو..."
+mkdir -p "$SOUNDS/radio" "$SOUNDS/radiomusic"
+install_prompt() {  # <src-wav-in-prompts/>  <dest-path-without-ext>
+  local src="$SCRIPT_DIR/prompts/$1" dst="$SOUNDS/$2.sln"
+  if [ -f "$src" ]; then
+    if ffmpeg -y -loglevel error -i "$src" -ar 8000 -ac 1 -f s16le "$dst"; then
+      log "پرامپت نصب شد: $dst"
+    else
+      warn "تبدیل ناموفق: $src"
+    fi
+  elif [ ! -f "$dst" ] && [ ! -f "$SOUNDS/$2.slin" ]; then
+    warn "پرامپت موجود نیست: $src"
+  fi
+}
+install_prompt "welcome1-first.wav"  "radio/welcome"       # منوی اصلی
+install_prompt "welcome2-musics.wav" "radiomusic/welcome"  # منوی رادیو موزیک (صفحه ۱)
+# صفحهٔ ۲ موزیک (کلید *): تا وقتی پرامپت اختصاصی نساخته‌اید همان صفحهٔ ۱ پخش می‌شود
+install_prompt "welcome2-musics.wav" "radiomusic/welcome2"
 chown -R "asterisk:$AST_GROUP" "$SOUNDS/radio" "$SOUNDS/radiomusic" 2>/dev/null || true
 
 # ---------- 5) systemd ----------
@@ -92,8 +130,11 @@ if command -v asterisk >/dev/null; then
   log "ری‌لود Asterisk..."
   asterisk -rx "module reload res_http_websocket.so" >/dev/null 2>&1 || true
   asterisk -rx "core reload" >/dev/null 2>&1 || true
+  asterisk -rx "pjsip reload" >/dev/null 2>&1 || true
   echo "----- ari show status -----"
   asterisk -rx "ari show status" || warn "ARI هنوز فعال نیست؛ ari.conf/http.conf را چک کنید"
+  echo "----- pjsip show registrations -----"
+  asterisk -rx "pjsip show registrations" || warn "ترانک pjsip لود نشد؛ pjsip_radio.conf را چک کنید"
 fi
 
 # ---------- 7) استارت دیمن ----------
@@ -108,7 +149,9 @@ cat <<EOF
  نصب تمام شد.
  - لاگ زنده:        journalctl -u radio-ari -f
  - تست ARI:         curl -u radio:ChangeMe_StrongPass http://127.0.0.1:8088/ari/asterisk/info
- - یادآوری مهم:     فایل‌های پرامپت .sln را در $SOUNDS اضافه کنید.
+ - وضعیت ترانک:     asterisk -rx "pjsip show registrations"
+                    (باید Registered باشد)  —  دیباگ: asterisk -rx "pjsip set logger on"
+ - اگر رمز SIP اعمال نشد:  sudo SIP_SECRET='...' bash deploy.sh
  - اگر رمز ARI را در ari.conf عوض کردید، حتماً ARI_PASS در
    $APP_DIR/radio_ari.py را هم همان کنید و سرویس را restart کنید.
 ============================================================

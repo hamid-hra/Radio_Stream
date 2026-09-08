@@ -5,3 +5,8 @@
 *.conf     text eol=lf
 *.service  text eol=lf
 *.md       text eol=lf
+
+# فایل‌های باینری — هرگز تبدیل line-ending/متن نشوند
+*.wav      binary
+*.sln      binary
+*.slin     binary
