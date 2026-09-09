@@ -241,6 +241,11 @@ PROMPT_MAIN   = "radio/welcome"
 PROMPT_MUSIC1 = "radiomusic/welcome"
 PROMPT_MUSIC2 = "radiomusic/welcome2"
 PROMPT_FREQ   = None        # اگر پرامپت «فرکانس را وارد کنید» ساختید اینجا بگذارید
+# پرامپت‌های «لیست کدها». اگر ضبط نکردید None بگذارید؛ آن‌وقت فشردن تنهای
+# ۲/۵/۷ فقط منوی اصلی را دوباره پخش می‌کند.
+PROMPT_NATIONAL = "radio/list-national"     # لیست کد شبکه‌های سراسری
+PROMPT_PROVINCE = "radio/list-province"     # لیست کد استان‌ها
+PROMPT_FOREIGN  = "radio/list-foreign"      # لیست کد شبکه‌های خارج
 
 # ---- ثابت‌های AudioSocket / صوت ----
 FRAME_BYTES   = 320          # 20ms * 8000Hz * 2byte
@@ -518,7 +523,7 @@ class Session:
     def __init__(self, app, chan_id):
         self.app = app
         self.chan = chan_id
-        self.state = "MAIN"          # MAIN / FREQ / MUSIC1 / MUSIC2 / PLAYING
+        self.state = "MAIN"          # MAIN / FREQ / PICK / MUSIC1 / MUSIC2 / PLAYING
         self.return_state = "MAIN"   # وقتی در حال پخش، با 0 به اینجا برمی‌گردیم
         self.sub = None              # Subscriber به StationSource مشترک
         self.bridge = None
@@ -530,6 +535,8 @@ class Session:
         self.pending = None          # برای جمع‌آوری "10"
         self.freq_buf = ""           # ارقام فرکانس در حال ورود
         self.main_buf = ""           # ارقام در حال ورود در منوی اصلی (شماره‌گیری همپوشان)
+        self.pick_table = None       # جدول فعال در حالت PICK (بعد از شنیدن لیست)
+        self.pick_buf = ""
         self.timer = None
         self.lock = threading.Lock()
         self._down = threading.Event()
@@ -555,6 +562,8 @@ class Session:
     def goto_main(self):
         self.stop_radio()
         self.main_buf = ""
+        self.pick_buf = ""
+        self.pick_table = None
         self.state = "MAIN"
         self.play(PROMPT_MAIN)
 
@@ -593,6 +602,8 @@ class Session:
             self._main_dtmf(digit)
         elif self.state == "FREQ":
             self._freq_dtmf(digit)
+        elif self.state == "PICK":
+            self._pick_dtmf(digit)
         elif self.state == "MUSIC1":
             self._music_dtmf(digit, 1)
         elif self.state == "MUSIC2":
@@ -717,6 +728,19 @@ class Session:
             self.goto_music1()
             return
 
+        # ۲/۵/۷ تنها: کاربر کد را بلد نیست -> لیست را پخش کن و منتظر دو رقم بمان
+        if buf in ("2", "5", "7"):
+            table, prompt = {
+                "2": (NATIONAL_BY_CODE,   PROMPT_NATIONAL),
+                "5": (PROVINCIAL_BY_CODE, PROMPT_PROVINCE),
+                "7": (FOREIGN_BY_CODE,    PROMPT_FOREIGN),
+            }[buf]
+            if prompt:
+                self.goto_pick(table, prompt)
+            else:
+                self.goto_main()
+            return
+
         st = None
         if buf == "3":                                     # شبکه خبر
             st = NATIONAL_BY_CODE.get(NEWS_CODE)
@@ -737,6 +761,42 @@ class Session:
             return
         log("main: no match for", buf)
         self.goto_main()
+
+    # ---------- حالت PICK: لیست پخش شده، منتظر کد دو رقمی ----------
+    def goto_pick(self, table, prompt):
+        self.stop_radio()
+        self._cancel_timer()
+        self.pick_table = table
+        self.pick_buf = ""
+        self.state = "PICK"
+        self.play(prompt)
+
+    def _pick_dtmf(self, digit):
+        # فقط * برای بازگشت است. ۰ نمی‌تواند «انصراف» باشد چون کدها با ۰
+        # شروع می‌شوند (۰۱، ۰۵، ...) و آن‌وقت هیچ‌کدامشان قابل وارد کردن نبود.
+        if digit == "*":
+            self.pick_buf = ""
+            self.goto_main()
+            return
+        if digit == "#":
+            self.pick_buf = ""
+            return
+        if digit not in "0123456789":
+            return
+        self.pick_buf += digit
+        if len(self.pick_buf) < 2:
+            return
+        code, self.pick_buf = self.pick_buf, ""
+        st = (self.pick_table or {}).get(code)
+        if st:
+            name, url, need_headers = st
+            log("pick:", code, "->", name)
+            self.return_state = "MAIN"
+            self.state = "MAIN"
+            self.start_radio(name, url, need_headers)
+        else:
+            log("pick: no station for", code)
+            self.goto_main()
 
     def _music_dtmf(self, digit, page):
         if digit == "0":

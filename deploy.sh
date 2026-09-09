@@ -109,7 +109,10 @@ install_prompt() {  # <src-wav-in-prompts/>  <dest-path-without-ext>
     warn "پرامپت موجود نیست: $src"
   fi
 }
-install_prompt "welcome1-first.wav"  "radio/welcome"       # منوی اصلی
+install_prompt "welcome1-first.wav"  "radio/welcome"        # منوی اصلی
+install_prompt "list-national.wav"   "radio/list-national"  # فهرست شبکه‌های سراسری (کلید ۲)
+install_prompt "list-province.wav"   "radio/list-province"  # فهرست استان‌ها (کلید ۵)
+install_prompt "list-foreign.wav"    "radio/list-foreign"   # فهرست خارج از کشور (کلید ۷)
 install_prompt "welcome2-musics.wav" "radiomusic/welcome"  # منوی رادیو موزیک (صفحه ۱)
 # صفحهٔ ۲ موزیک (کلید *): تا وقتی پرامپت اختصاصی نساخته‌اید همان صفحهٔ ۱ پخش می‌شود
 install_prompt "welcome2-musics.wav" "radiomusic/welcome2"
