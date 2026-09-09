@@ -76,9 +76,12 @@ journalctl -u radio-ari -f
 
 | فایل ریپو | نصب می‌شود در | نقش |
 |-----------|--------------|-----|
-| `prompts/welcome1-first.wav`  | `.../sounds/radio/welcome.sln`       | منوی اصلی |
-| `prompts/welcome2-musics.wav` | `.../sounds/radiomusic/welcome.sln`  | منوی رادیو موزیک (صفحه ۱) |
-| `prompts/welcome2-musics.wav` | `.../sounds/radiomusic/welcome2.sln` | صفحهٔ ۲ موزیک (کلید `*`) — تا ساخت پرامپت اختصاصی همان صفحهٔ ۱ |
+| `prompts/welcome1-first.wav`  | `radio/welcome.sln`        | منوی اصلی |
+| `prompts/list-national.wav`   | `radio/list-national.sln`  | فهرست شبکه‌های سراسری (کلید ۲) |
+| `prompts/list-province.wav`   | `radio/list-province.sln`  | فهرست استان‌ها (کلید ۵) |
+| `prompts/list-foreign.wav`    | `radio/list-foreign.sln`   | فهرست خارج از کشور (کلید ۷) |
+| `prompts/welcome2-musics.wav` | `radiomusic/welcome.sln`   | منوی رادیو موزیک (صفحه ۱) |
+| `prompts/welcome2-musics.wav` | `radiomusic/welcome2.sln`  | صفحهٔ ۲ موزیک (کلید `*`) — تا ساخت پرامپت اختصاصی همان صفحهٔ ۱ |
 
 برای عوض‌کردن صداها کافی است فایل‌های `prompts/*.wav` را جایگزین و دوباره
 `deploy.sh` را اجرا کنید. در کد به‌صورت `sound:radio/welcome` (بدون پسوند) ارجاع شده.

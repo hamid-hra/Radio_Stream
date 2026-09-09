@@ -24,11 +24,11 @@
 
 | فایل در `prompts/` | نصب می‌شود در | وضعیت |
 |---|---|---|
-| `welcome1-first.wav`  | `radio/welcome`        | ✅ دارید — **باید دوباره ضبط شود** |
-| `welcome2-musics.wav` | `radiomusic/welcome`   | ✅ دارید |
-| `list-national.wav`   | `radio/list-national`  | ❌ باید ضبط شود |
-| `list-province.wav`   | `radio/list-province`  | ❌ باید ضبط شود |
-| `list-foreign.wav`    | `radio/list-foreign`   | ❌ باید ضبط شود |
+| `welcome1-first.wav`  | `radio/welcome`        | ✅ ضبط شد — ۳۴ ثانیه |
+| `welcome2-musics.wav` | `radiomusic/welcome`   | ✅ ۳۵ ثانیه |
+| `list-national.wav`   | `radio/list-national`  | ✅ ضبط شد — ۱:۰۰ |
+| `list-province.wav`   | `radio/list-province`  | ✅ ضبط شد — ۱:۴۲ |
+| `list-foreign.wav`    | `radio/list-foreign`   | ✅ ضبط شد — ۳۴ ثانیه |
 
 هر فایل: mono، 8000 هرتز، 16 بیت. `deploy.sh` خودش به `.sln` تبدیل می‌کند.
 
