@@ -56,17 +56,6 @@ IRANSEDA_HEADERS = {
     "Referer":    "http://radio.iranseda.ir/",
 }
 
-# منوی اصلی: digit -> (name, url, needs_iranseda_headers)
-MAIN_RADIOS = {
-    "2": ("radio-javan",   "http://s2.cdn3.iranseda.ir:1935/liveedge/radio-javan/playlist.m3u8",   True),
-    "3": ("radio-iran",    "http://s3.cdn1.iranseda.ir:1935/liveedge/radio-iran/playlist.m3u8",    True),
-    "4": ("radio-farda",   "https://rferl-ice.streamguys1.com/RFE_Persian",                        False),
-    "5": ("radio-avaa",    "http://s3.cdn1.iranseda.ir:1935/liveedge/radio-avaa/playlist.m3u8",    True),
-    "6": ("radio-varzesh", "http://s3.cdn1.iranseda.ir:1935/liveedge/radio-varzesh/playlist.m3u8", True),
-    "7": ("radio-salamat", "http://s3.cdn1.iranseda.ir:1935/liveedge/radio-salamat/playlist.m3u8", True),
-    "8": ("radio-english", "http://s3.cdn1.iranseda.ir:1935/liveedge/radio-english/playlist.m3u8", True),
-}
-
 # رادیو موزیک: ۱۸ ایستگاه (صفحه۱ = ایندکس 0..8 ، صفحه۲ = ایندکس 9..17)
 MUSIC_BASE = "https://api.radiomusic.app/v3/{}/radio_live.m3u8"
 MUSIC_STATIONS = [
@@ -90,13 +79,110 @@ MUSIC_STATIONS = [
     ("mazhabi",    MUSIC_BASE.format("Mazhabi")),
 ]
 
+# ============================================================================
+#  کاتالوگ ایستگاه‌ها  (همه در 2026-09-09 تست و تأیید شده‌اند)
+#     2NN -> شبکه‌های سراسری      (NATIONAL)
+#     5NN -> شبکه‌های استانی      (PROVINCIAL)
+#     7NN -> فارسی‌زبانِ خارج     (FOREIGN)
+#  آدرس‌های استانی روی altcdn.iranseda.ir که سایت می‌دهد کار نمی‌کنند
+#  (آن هاست اصلاً DNS ندارد)؛ مسیر درست liveedgeProvincial روی همان CDN ملی است.
+# ============================================================================
+NAT_TPL  = "http://{}.iranseda.ir:1935/liveedge/{}/playlist.m3u8"
+PROV_TPL = "http://{}.iranseda.ir:1935/liveedgeProvincial/{}/playlist.m3u8"
+
+# (نام فارسی، slug، هاست CDN)
+NATIONAL = [
+    ("خبر", "radio-monasebati", "s1.cdn1"),
+    ("ایران", "radio-iran", "s1.cdn1"),
+    ("پیام", "radio-payam", "s1.cdn1"),
+    ("جوان", "radio-javan", "s1.cdn1"),
+    ("فرهنگ", "radio-farhang", "s1.cdn1"),
+    ("معارف", "radio-maaref", "s1.cdn1"),
+    ("قرآن", "radio-quran", "s1.cdn1"),
+    ("سلامت", "radio-salamat", "s1.cdn1"),
+    ("ورزش", "radio-varzesh", "s1.cdn1"),
+    ("تهران", "radio-tehran", "s1.cdn1"),
+    ("آوا", "radio-avaa", "s1.cdn1"),
+    ("نمایش", "radio-namayesh", "s1.cdn1"),
+    ("صبا", "radio-saba", "s1.cdn1"),
+    ("گفت و گو", "radio-goftego", "s1.cdn1"),
+    ("اقتصاد", "radio-eghtesad", "s1.cdn1"),
+    ("تلاوت", "radio-talavat", "s1.cdn1"),
+    ("ترتیل", "radio-tartil", "s1.cdn1"),
+    ("زیارت", "radio-ziarat", "s1.cdn1"),
+    ("بانوان", "radio-banovan", "s1.cdn1"),
+    ("انگلیسی", "radio-english", "s1.cdn1"),
+    ("عربی", "radio-arabic", "s1.cdn1"),
+]
+
+PROVINCIAL = [
+    ("آبادان", "radio-abadan", "s1.cdn1"),
+    ("آذربایجان شرقی", "radio-azarsharghi", "s1.cdn1"),
+    ("آذربایجان غربی", "radio-azargharbi", "s1.cdn1"),
+    ("اردبیل", "radio-ardebil", "s1.cdn1"),
+    ("اصفهان", "radio-esfahan", "s1.cdn1"),
+    ("البرز", "radio-alborz", "s1.cdn1"),
+    ("ایلام", "radio-ilam", "s1.cdn1"),
+    ("بوشهر", "radio-booshehr", "s1.cdn1"),
+    ("خراسان جنوبی", "radio-khorasanjonoobi", "s1.cdn1"),
+    ("خراسان رضوی", "radio-khorasanrazavi", "s1.cdn1"),
+    ("خراسان شمالی", "radio-khorasanshomali", "s1.cdn1"),
+    ("خوزستان", "radio-khoozestan", "s1.cdn1"),
+    ("زابل", "radio-zabol", "s1.cdn1"),
+    ("زنجان", "radio-zanjan", "s1.cdn1"),
+    ("سمنان", "radio-semnan", "s1.cdn1"),
+    ("سیستان و بلوچستان", "radio-zahedan", "s1.cdn1"),
+    ("فارس", "radio-fars", "s1.cdn1"),
+    ("قزوین", "radio-qazvin", "s1.cdn1"),
+    ("قم", "radio-qom", "s1.cdn1"),
+    ("لرستان", "radio-lorestan", "s1.cdn1"),
+    ("مازندران", "radio-mazandaran", "s1.cdn1"),
+    ("مرکزی", "radio-markazi", "s1.cdn1"),
+    ("مهاباد", "radio-mahabad", "s1.cdn1"),
+    ("هرمزگان", "radio-hormozgan", "s1.cdn1"),
+    ("همدان", "radio-hamedan", "s1.cdn1"),
+    ("چهارمحال و بختیاری", "radio-charmahal", "s1.cdn1"),
+    ("کاشان", "radio-kashan", "s1.cdn1"),
+    ("کردستان", "radio-kordestan", "s1.cdn1"),
+    ("کرمان", "radio-kerman", "s1.cdn1"),
+    ("کرمانشاه", "radio-kermanshah", "s1.cdn1"),
+    ("کهگیلویه و بویراحمد", "radio-yasuj", "s1.cdn1"),
+    ("کیش", "radio-kish", "s1.cdn1"),
+    ("گلستان", "radio-golestan", "s1.cdn1"),
+    ("گیلان", "radio-gilan", "s1.cdn1"),
+    ("یزد", "radio-yazd", "s1.cdn1"),
+]
+
+# شبکه‌های فارسی‌زبان خارج از کشور (منبع: radio-browser.info) — استریم مستقیم
+# MP3/AAC هستند، نه HLS، پس تقریباً آنی شروع می‌شوند.
+FOREIGN = [
+    ("ایران اینترنشنال", "https://stream.radiojar.com/iintl_c"),
+    ("رادیو نواهنگ", "https://navairan.com/;stream.nsv"),
+    ("رادیو فردا", "http://rfe21.akacast.akamaistream.net/7/751/437779/v1/ibb.akacast.akamaistream.net/rfe21"),
+    ("رادیو سرچشمه", "http://sarcheshmeh.icdndhcp.com:18452/stream"),
+    ("رادیو یار", "https://shoutcast.glwiz.com/RadioYAR.mp3"),
+    ("ایران آن ایر", "http://ice41.securenetsystems.net/KIRN"),
+    ("زن زندگی آزادی", "https://listen.radioking.com/radio/526993/stream/585379"),
+    ("رادیو فاز", "https://free.rcast.net/230792"),
+]
+
+NATIONAL_BY_CODE   = {f"{i:02d}": (fa, NAT_TPL.format(h, slug), True)
+                      for i, (fa, slug, h) in enumerate(NATIONAL, 1) if h}
+PROVINCIAL_BY_CODE = {f"{i:02d}": (fa, PROV_TPL.format(h, slug), True)
+                      for i, (fa, slug, h) in enumerate(PROVINCIAL, 1) if h}
+FOREIGN_BY_CODE    = {f"{i:02d}": (fa, url, False)
+                      for i, (fa, url) in enumerate(FOREIGN, 1)}
+
+NEWS_CODE = "01"          # شبکه خبر — با کلید ۳ مستقیم در دسترس است
+
 # ---- شماره‌گیری با فرکانس FM ----
 # در منوی اصلی «*» را بزنید، بعد فرکانس را وارد کنید: 1040 یا 104 یا 88 و بعد «#».
 # فرکانس‌ها از فرستنده‌های تهران و اطراف (برج میلاد، لتیان، کرج، قم، جام‌جم)
 # گرفته شده‌اند؛ منبع: worldradiomap.com/ir/tehran
 # نکته: رادیو خانواده (89.5)، مقاومت (95.5)، البرز (94.9) و قم (94.5) استریم
 # اینترنتی در liveedge ایران‌صدا ندارند و عمداً در جدول نیستند.
-IRANSEDA_LIVE = "http://s3.cdn1.iranseda.ir:1935/liveedge/{}/playlist.m3u8"
+IRANSEDA_LIVE = "http://s1.cdn1.iranseda.ir:1935/liveedge/{}/playlist.m3u8"
+# (همان هاستِ NAT_TPL — تا فرکانس و کد شبکه به یک URL برسند و ffmpeg مشترک شود)
 
 FM_TEHRAN = [
     # (نام ایستگاه در ایران‌صدا، فرکانس‌ها بر حسب مگاهرتز)
@@ -123,6 +209,9 @@ FM_TEHRAN = [
 # کلید = فرکانس × ۱۰ (مثلاً 104.0 -> 1040)
 FM_INDEX = {int(round(f * 10)): name for name, freqs in FM_TEHRAN for f in freqs}
 
+# slug -> نام فارسی، تا یک ایستگاه در فرکانس و در کد شبکه یک اسم داشته باشد
+SLUG_FA = {slug: fa for fa, slug, _h in NATIONAL}
+
 FM_BAND        = (875, 1080)   # باند FM: ۸۷.۵ تا ۱۰۸.۰ مگاهرتز (بر حسب کلید)
 FREQ_TIMEOUT   = 4.0           # مهلت بین ارقام فرکانس (ثانیه)
 MAIN_INTERDIGIT = 3.5          # مهلت بین ارقام در منوی اصلی (شماره‌گیری همپوشان)
@@ -142,8 +231,8 @@ def fm_lookup(digits):
             if abs(near - key) > FREQ_TOLERANCE:
                 continue
             key = near
-        name = FM_INDEX[key]
-        return name, IRANSEDA_LIVE.format(name), True
+        slug = FM_INDEX[key]
+        return SLUG_FA.get(slug, slug), IRANSEDA_LIVE.format(slug), True
     return None
 
 
@@ -510,24 +599,30 @@ class Session:
             self._music_dtmf(digit, 2)
 
     def _main_dtmf(self, digit):
-        """شماره‌گیری همپوشان (overlap dialing).
+        """شماره‌گیری همپوشان (overlap dialing) در منوی اصلی.
 
-        قبلاً اولین رقم بلافاصله اجرا می‌شد و «۱ سپس ۰» فوراً به رادیو موزیک
-        می‌پرید، پس اصلاً نمی‌شد فرکانس را کامل وارد کرد (مثلاً 1040).
-        حالا ارقام جمع می‌شوند و فقط وقتی تصمیم گرفته می‌شود که ابهامی نماند:
+        نقشهٔ کلیدها:
+          3         شبکه خبر (فوری — هیچ فرکانسی با ۳ شروع نمی‌شود)
+          1 یا 10   منوی رادیو موزیک
+          2 NN      شبکه‌های سراسری   (۰۱ تا 21)
+          5 NN      شبکه‌های استانی   (۰۱ تا 35)
+          7 NN      فارسی‌زبانِ خارج  (۰۱ تا 08)
+          88 / 104 / 1040 ...  فرکانس FM تهران (فقط با ۸ ، ۹ یا ۱ شروع می‌شود)
+          0         قطع تماس (وقتی چیزی وارد نشده)
+          *         تکرار منو / انصراف
+          #         تأیید فوری بدون انتظار
 
-          2..7  هیچ فرکانسی با این ارقام شروع نمی‌شود  -> فوری اجرا
-          9     هیچ میان‌بری نیست، فقط فرکانس (90..99)  -> جمع کن
-          8     هم میان‌بر است هم شروع 87.x/88.x        -> منتظر بمان
-          1     هم «10» (موزیک) است هم 100..108        -> منتظر بمان
-          0     با بافر خالی = قطع تماس
-          #     همین حالا تصمیم بگیر (بدون انتظار)
-          *     ورود صریح فرکانس (سازگاری با قبل)
+        چون ۲ و ۵ و ۷ سرشاخه‌اند و هیچ فرکانسی با آن‌ها شروع نمی‌شود، به‌محض
+        رسیدن رقم سوم فوری اجرا می‌شوند؛ فقط ۱ و ۸ و ۹ (که می‌توانند فرکانس
+        باشند) منتظر مهلت می‌مانند.
         """
         if digit == "*":
             self._cancel_timer()
-            self.main_buf = ""
-            self.goto_freq()
+            if self.main_buf:
+                self.main_buf = ""             # اول: پاک‌کردن ورودی ناقص
+                self.goto_main()
+            else:
+                self.goto_freq()               # ورود صریح فرکانس (سازگاری)
             return
         if digit == "#":
             self._main_commit()
@@ -535,18 +630,24 @@ class Session:
         if digit not in "0123456789":
             return
         if digit == "0" and not self.main_buf:
-            self.hangup()                      # مثل dialplan: 0 در منوی اصلی = قطع
+            self.hangup()
             return
 
         self.main_buf += digit
         buf = self.main_buf
 
-        # ارقامی که هرگز نمی‌توانند شروع یک فرکانس باشند => بی‌ابهام، فوری
-        if len(buf) == 1 and buf in MAIN_RADIOS and buf not in "89":
+        if buf == "3":                         # خبر — بی‌ابهام
             self._main_commit()
             return
-        if len(buf) >= 4:                      # بیشترین طول فرکانس
+        if buf[0] in "257" and len(buf) == 3:  # کد سه‌رقمی کامل شد
             self._main_commit()
+            return
+        if len(buf) >= 4:                      # بلندترین فرکانس
+            self._main_commit()
+            return
+        if buf[0] in "46":                     # رزرو/نامعتبر
+            self.main_buf = ""
+            self.goto_main()
             return
         self._arm_main_timer()
 
@@ -556,38 +657,12 @@ class Session:
         self.timer.daemon = True
         self.timer.start()
 
-    def _main_commit(self):
-        """تصمیم نهایی روی ارقام جمع‌شده. از تایمر و از نخ DTMF صدا زده می‌شود."""
-        with self.lock:
-            if self.state != "MAIN" or not self.main_buf:
-                return
-            buf, self.main_buf = self.main_buf, ""
-        self._cancel_timer()
-
-        if buf == "10":                        # میان‌بر رادیو موزیک
-            self.goto_music1()
-            return
-        if buf in MAIN_RADIOS:                 # میان‌بر تک‌رقمی 2..8
-            name, url, hdr = MAIN_RADIOS[buf]
-            self.return_state = "MAIN"
-            self.start_radio(name, url, hdr)
-            return
-        st = fm_lookup(buf)                    # فرکانس FM
-        if st:
-            name, url, need_headers = st
-            log("freq:", buf, "->", name)
-            self.return_state = "MAIN"
-            self.start_radio(name, url, need_headers)
-            return
-        log("main: no match for", buf)
-        self.goto_main()                       # نامعتبر -> منو دوباره پخش شود
-
-    # ---------- ورود فرکانس ----------
     def _cancel_timer(self):
         t, self.timer = self.timer, None
         if t is not None:
             t.cancel()
 
+    # ---------- ورود صریح فرکانس (کلید * در منوی اصلی) ----------
     def _arm_freq_timer(self):
         self._cancel_timer()
         self.timer = threading.Timer(FREQ_TIMEOUT, self._freq_commit)
@@ -606,7 +681,7 @@ class Session:
         if digit not in "0123456789":
             return
         self.freq_buf += digit
-        if len(self.freq_buf) >= 4:            # بیش از این لازم نیست
+        if len(self.freq_buf) >= 4:
             self._freq_commit()
         else:
             self._arm_freq_timer()
@@ -629,6 +704,39 @@ class Session:
         log("freq:", digits, "->", name)
         self.return_state = "MAIN"
         self.start_radio(name, url, need_headers)
+
+    def _main_commit(self):
+        """تصمیم نهایی روی ارقام جمع‌شده. از تایمر و از نخ DTMF صدا زده می‌شود."""
+        with self.lock:
+            if self.state != "MAIN" or not self.main_buf:
+                return
+            buf, self.main_buf = self.main_buf, ""
+        self._cancel_timer()
+
+        if buf in ("1", "10"):                 # منوی رادیو موزیک
+            self.goto_music1()
+            return
+
+        st = None
+        if buf == "3":                                     # شبکه خبر
+            st = NATIONAL_BY_CODE.get(NEWS_CODE)
+        elif len(buf) == 3 and buf[0] == "2":              # سراسری
+            st = NATIONAL_BY_CODE.get(buf[1:])
+        elif len(buf) == 3 and buf[0] == "5":              # استانی
+            st = PROVINCIAL_BY_CODE.get(buf[1:])
+        elif len(buf) == 3 and buf[0] == "7":              # خارج از کشور
+            st = FOREIGN_BY_CODE.get(buf[1:])
+        else:
+            st = fm_lookup(buf)                            # فرکانس FM
+
+        if st:
+            name, url, need_headers = st
+            log("main:", buf, "->", name)
+            self.return_state = "MAIN"
+            self.start_radio(name, url, need_headers)
+            return
+        log("main: no match for", buf)
+        self.goto_main()
 
     def _music_dtmf(self, digit, page):
         if digit == "0":
