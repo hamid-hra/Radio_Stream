@@ -124,7 +124,8 @@ FM_TEHRAN = [
 FM_INDEX = {int(round(f * 10)): name for name, freqs in FM_TEHRAN for f in freqs}
 
 FM_BAND        = (875, 1080)   # باند FM: ۸۷.۵ تا ۱۰۸.۰ مگاهرتز (بر حسب کلید)
-FREQ_TIMEOUT   = 2.5           # مهلت بین ارقام فرکانس (ثانیه)
+FREQ_TIMEOUT   = 4.0           # مهلت بین ارقام فرکانس (ثانیه)
+MAIN_INTERDIGIT = 3.5          # مهلت بین ارقام در منوی اصلی (شماره‌گیری همپوشان)
 FREQ_TOLERANCE = 2             # تا ۰.۲ مگاهرتز خطا را به نزدیک‌ترین ایستگاه گرد کن
 
 
@@ -173,7 +174,7 @@ RESUME_BYTES    = int(BYTES_PER_SEC * RESUME_SEC)
 MAX_DEPTH_BYTES = int(BYTES_PER_SEC * MAX_DEPTH_SEC)
 MAX_BUFFER      = int(BYTES_PER_SEC * MAX_BUFFER_SEC)
 
-TEN_TIMEOUT   = 2.0         # پنجرهٔ جمع‌آوری ترکیب «۱ سپس ۰» = رادیو موزیک
+# (TEN_TIMEOUT حذف شد — جایش MAIN_INTERDIGIT برای شماره‌گیری همپوشان)
 SOURCE_LINGER = 15.0        # نگه‌داشتن ffmpeg بعد از رفتن آخرین شنونده
 FF_BACKOFF    = (1, 2, 5)   # backoff ری‌اسپاون ffmpeg (ثانیه)
 AS_RECV_TIMEOUT = 30        # timeout سوکت AudioSocket
@@ -439,6 +440,7 @@ class Session:
         self.playback = None
         self.pending = None          # برای جمع‌آوری "10"
         self.freq_buf = ""           # ارقام فرکانس در حال ورود
+        self.main_buf = ""           # ارقام در حال ورود در منوی اصلی (شماره‌گیری همپوشان)
         self.timer = None
         self.lock = threading.Lock()
         self._down = threading.Event()
@@ -463,6 +465,7 @@ class Session:
 
     def goto_main(self):
         self.stop_radio()
+        self.main_buf = ""
         self.state = "MAIN"
         self.play(PROMPT_MAIN)
 
@@ -507,34 +510,77 @@ class Session:
             self._music_dtmf(digit, 2)
 
     def _main_dtmf(self, digit):
-        # اگر منتظر رقم دوم "10" بودیم:
-        if self.pending == "1":
-            self.pending = None
-            if self.timer:
-                self.timer.cancel()
-                self.timer = None
-            if digit == "0":
-                self.goto_music1()
+        """شماره‌گیری همپوشان (overlap dialing).
+
+        قبلاً اولین رقم بلافاصله اجرا می‌شد و «۱ سپس ۰» فوراً به رادیو موزیک
+        می‌پرید، پس اصلاً نمی‌شد فرکانس را کامل وارد کرد (مثلاً 1040).
+        حالا ارقام جمع می‌شوند و فقط وقتی تصمیم گرفته می‌شود که ابهامی نماند:
+
+          2..7  هیچ فرکانسی با این ارقام شروع نمی‌شود  -> فوری اجرا
+          9     هیچ میان‌بری نیست، فقط فرکانس (90..99)  -> جمع کن
+          8     هم میان‌بر است هم شروع 87.x/88.x        -> منتظر بمان
+          1     هم «10» (موزیک) است هم 100..108        -> منتظر بمان
+          0     با بافر خالی = قطع تماس
+          #     همین حالا تصمیم بگیر (بدون انتظار)
+          *     ورود صریح فرکانس (سازگاری با قبل)
+        """
+        if digit == "*":
+            self._cancel_timer()
+            self.main_buf = ""
+            self.goto_freq()
+            return
+        if digit == "#":
+            self._main_commit()
+            return
+        if digit not in "0123456789":
+            return
+        if digit == "0" and not self.main_buf:
+            self.hangup()                      # مثل dialplan: 0 در منوی اصلی = قطع
+            return
+
+        self.main_buf += digit
+        buf = self.main_buf
+
+        # ارقامی که هرگز نمی‌توانند شروع یک فرکانس باشند => بی‌ابهام، فوری
+        if len(buf) == 1 and buf in MAIN_RADIOS and buf not in "89":
+            self._main_commit()
+            return
+        if len(buf) >= 4:                      # بیشترین طول فرکانس
+            self._main_commit()
+            return
+        self._arm_main_timer()
+
+    def _arm_main_timer(self):
+        self._cancel_timer()
+        self.timer = threading.Timer(MAIN_INTERDIGIT, self._main_commit)
+        self.timer.daemon = True
+        self.timer.start()
+
+    def _main_commit(self):
+        """تصمیم نهایی روی ارقام جمع‌شده. از تایمر و از نخ DTMF صدا زده می‌شود."""
+        with self.lock:
+            if self.state != "MAIN" or not self.main_buf:
                 return
-            # در غیر این صورت رقم جدید را عادی پردازش کن
-        if digit in MAIN_RADIOS:
-            name, url, hdr = MAIN_RADIOS[digit]
+            buf, self.main_buf = self.main_buf, ""
+        self._cancel_timer()
+
+        if buf == "10":                        # میان‌بر رادیو موزیک
+            self.goto_music1()
+            return
+        if buf in MAIN_RADIOS:                 # میان‌بر تک‌رقمی 2..8
+            name, url, hdr = MAIN_RADIOS[buf]
             self.return_state = "MAIN"
             self.start_radio(name, url, hdr)
-        elif digit == "1":
-            if self.timer:
-                self.timer.cancel()
-            self.pending = "1"                 # شاید "10" باشد، منتظر بمان
-            self.timer = threading.Timer(TEN_TIMEOUT, self._clear_pending)
-            self.timer.daemon = True
-            self.timer.start()
-        elif digit == "*":
-            self.goto_freq()                   # ورود فرکانس FM
-        elif digit == "0":
-            self.hangup()                      # مثل dialplan: 0 در منوی اصلی = قطع تماس
-
-    def _clear_pending(self):
-        self.pending = None
+            return
+        st = fm_lookup(buf)                    # فرکانس FM
+        if st:
+            name, url, need_headers = st
+            log("freq:", buf, "->", name)
+            self.return_state = "MAIN"
+            self.start_radio(name, url, need_headers)
+            return
+        log("main: no match for", buf)
+        self.goto_main()                       # نامعتبر -> منو دوباره پخش شود
 
     # ---------- ورود فرکانس ----------
     def _cancel_timer(self):
